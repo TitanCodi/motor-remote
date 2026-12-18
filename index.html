@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Motor remote</title>
-<meta name="claude:search" content="A phone remote control for an ESP32 motor controller over Bluetooth Low Energy. Connect to the board, drag a large speed slider, pick clockwise or anticlockwise, and hit a big stop button. It looks like a dark handheld controller with a red stop key, similar to a Bluetooth UART slider app.">
+<title>Vibration remote</title>
+<meta name="claude:search" content="A phone remote for three coin vibration motors driven by an ESP32 over Bluetooth Low Energy. Connect to the board, drag a large vibration-strength slider or tap Off, Low, Medium or High, and hit a big stop button. It looks like a dark handheld controller with a red stop key, similar to a Bluetooth UART slider app.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -29,7 +29,7 @@ button:disabled{opacity:.4;cursor:default}
 .pill.on i{background:var(--ok)}
 #connect{background:var(--blue);border-color:var(--blue);width:100%}
 </style>
-<div class="top"><h1>Motor remote</h1><span class="pill" id="pill"><i></i><span id="state">Not connected</span></span></div>
+<div class="top"><h1>Vibration remote</h1><span class="pill" id="pill"><i></i><span id="state">Not connected</span></span></div>
 <button id="connect">Connect to ESP32-MOTOR</button>
 
 <style>
@@ -43,18 +43,21 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:44px;heigh
 input[type=range]::-moz-range-track{height:14px;border-radius:7px;background:var(--line)}
 input[type=range]::-moz-range-progress{height:14px;border-radius:7px;background:var(--blue)}
 input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;background:var(--ink);border:4px solid var(--blue)}
-.dir{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.dir button[aria-pressed=true]{background:var(--blue);border-color:var(--blue)}
+.pre{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.pre button{padding:0 6px}
+.pre button[aria-pressed=true]{background:var(--blue);border-color:var(--blue)}
 #stop{background:var(--red);border-color:var(--red);font-size:22px;min-height:76px;border-radius:18px;letter-spacing:.02em}
 .reply{font-size:14px;color:var(--dim);min-height:1.5em}
 .reply b{color:var(--ink);font-weight:600}
 </style>
-<section class="dial" aria-label="Motor controls">
-  <div class="read"><b id="pct">0%</b><span id="dirTxt">Clockwise</span></div>
-  <input type="range" id="speed" min="0" max="100" step="5" value="0" aria-label="Speed" disabled>
-  <div class="dir" role="group" aria-label="Direction">
-    <button id="cw" aria-pressed="true" disabled>Clockwise</button>
-    <button id="ccw" aria-pressed="false" disabled>Anticlockwise</button>
+<section class="dial" aria-label="Vibration controls">
+  <div class="read"><b id="pct">0%</b><span>Vibration strength</span></div>
+  <input type="range" id="speed" min="0" max="100" step="5" value="0" aria-label="Vibration strength" disabled>
+  <div class="pre" role="group" aria-label="Presets">
+    <button id="p0" data-v="0" disabled>Off</button>
+    <button id="p30" data-v="30" disabled>Low</button>
+    <button id="p60" data-v="60" disabled>Medium</button>
+    <button id="p100" data-v="100" disabled>High</button>
   </div>
   <button id="stop" disabled>STOP</button>
   <div class="reply" id="reply">Board says: <b>—</b></div>
@@ -65,7 +68,7 @@ input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;bac
 .note p{margin:0 0 8px}
 </style>
 <div class="note" id="note">
-  <p>Speed 0–100% maps to the firmware's safe range for the 3 V coin motors. Closing this page or losing the link stops the motors.</p>
+  <p>0–100% maps to the firmware's safe range for the 3 V coin motors. Closing this page or losing the link stops all three.</p>
   <p>On iPhone, open this page in the Bluefy browser (Safari has no Bluetooth). On a PC, use Chrome or Edge.</p>
 </div>
 </main>
@@ -74,8 +77,9 @@ input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;bac
 {
 const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RXC='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TXC='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 const $=id=>document.getElementById(id);
-const ctl=['speed','cw','ccw','stop'];
-let dev=null,rx=null,queue=[],busy=false,dir=1;
+const pres=['p0','p30','p60','p100'];
+const ctl=['speed','stop',...pres];
+let dev=null,rx=null,queue=[],busy=false;
 
 function setConnected(on,name){
   $('pill').classList.toggle('on',on);
@@ -88,11 +92,11 @@ function showSpeed(){
   $('pct').textContent=v+'%';
   $('speed').style.setProperty('--p',v+'%');
 }
-function showDir(){
-  $('cw').setAttribute('aria-pressed',dir>0);
-  $('ccw').setAttribute('aria-pressed',dir<0);
-  $('dirTxt').textContent=dir>0?'Clockwise':'Anticlockwise';
+function showPre(){
+  const v=+$('speed').value;
+  pres.forEach(i=>$(i).setAttribute('aria-pressed',+$(i).dataset.v===v));
 }
+function setLevel(v){ $('speed').value=v; showSpeed(); showPre(); send(v>0?'S'+v:'X'); }
 function reply(t){ const r=$('reply'); r.textContent='Board says: '; const b=document.createElement('b'); b.textContent=t; r.appendChild(b); }
 
 function send(cmd){
@@ -124,8 +128,8 @@ async function connect(){
     tx.addEventListener('characteristicvaluechanged',e=>reply(new TextDecoder().decode(e.target.value).trim()));
     await tx.startNotifications();
     setConnected(true,dev.name);
-    $('speed').value=0; showSpeed(); dir=1; showDir();
-    send('F'); send('S0');
+    $('speed').value=0; showSpeed(); showPre();
+    send('F'); send('X');
   }catch(e){
     setConnected(false);
     reply(e.name==='NotFoundError'?'no board chosen':(e.name==='SecurityError'?'Bluetooth is blocked here. Open this page in Bluefy, Chrome or Edge.':e.message));
@@ -133,12 +137,11 @@ async function connect(){
 }
 
 $('connect').addEventListener('click',()=>{ if(dev&&dev.gatt.connected){send('X');setTimeout(()=>dev.gatt.disconnect(),150);} else connect(); });
-$('speed').addEventListener('input',()=>{ showSpeed(); send('S'+$('speed').value); });
-$('cw').addEventListener('click',()=>{ dir=1; showDir(); send('F'); });
-$('ccw').addEventListener('click',()=>{ dir=-1; showDir(); send('R'); });
-$('stop').addEventListener('click',()=>{ $('speed').value=0; showSpeed(); send('X'); });
+$('speed').addEventListener('input',()=>{ showSpeed(); showPre(); send('S'+$('speed').value); });
+pres.forEach(i=>$(i).addEventListener('click',()=>setLevel(+$(i).dataset.v)));
+$('stop').addEventListener('click',()=>setLevel(0));
 addEventListener('pagehide',()=>{ if(dev&&dev.gatt.connected){ dev.gatt.disconnect(); } });
-showSpeed(); showDir();
+showSpeed(); showPre();
 }
 </script>
 </body>
