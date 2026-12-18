@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Motor remote</title>
+<meta name="claude:search" content="A phone remote control for an ESP32 motor controller over Bluetooth Low Energy. Connect to the board, drag a large speed slider, pick clockwise or anticlockwise, and hit a big stop button. It looks like a dark handheld controller with a red stop key, similar to a Bluetooth UART slider app.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#14161b;--panel:#1e2128;--line:#2e333d;--ink:#f2f4f7;--dim:#9aa3b2;--red:#e0313f;--blue:#3d8bff;--ok:#2fbf71}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+main{max-width:460px;margin:0 auto;display:grid;gap:16px}
+h1{font:700 32px/1.05 "Space Grotesk",system-ui,sans-serif;margin:8px 0 0}
+button{font:600 17px Inter,system-ui,sans-serif;min-height:52px;border-radius:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;padding:0 18px}
+button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--dim)}
+.pill i{width:10px;height:10px;border-radius:50%;background:#555}
+.pill.on i{background:var(--ok)}
+#connect{background:var(--blue);border-color:var(--blue);width:100%}
+</style>
+<div class="top"><h1>Motor remote</h1><span class="pill" id="pill"><i></i><span id="state">Not connected</span></span></div>
+<button id="connect">Connect to ESP32-MOTOR</button>
+
+<style>
+.dial{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px 20px 26px;display:grid;gap:18px}
+.read{display:flex;align-items:baseline;justify-content:space-between}
+.read b{font:700 72px/1 "Space Grotesk",system-ui,sans-serif}
+.read span{color:var(--dim);font-size:15px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:56px;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:14px;border-radius:7px;background:linear-gradient(90deg,var(--blue) var(--p,0%),var(--line) var(--p,0%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:44px;height:44px;border-radius:50%;background:var(--ink);margin-top:-15px;border:4px solid var(--blue)}
+input[type=range]::-moz-range-track{height:14px;border-radius:7px;background:var(--line)}
+input[type=range]::-moz-range-progress{height:14px;border-radius:7px;background:var(--blue)}
+input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;background:var(--ink);border:4px solid var(--blue)}
+.dir{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.dir button[aria-pressed=true]{background:var(--blue);border-color:var(--blue)}
+#stop{background:var(--red);border-color:var(--red);font-size:22px;min-height:76px;border-radius:18px;letter-spacing:.02em}
+.reply{font-size:14px;color:var(--dim);min-height:1.5em}
+.reply b{color:var(--ink);font-weight:600}
+</style>
+<section class="dial" aria-label="Motor controls">
+  <div class="read"><b id="pct">0%</b><span id="dirTxt">Clockwise</span></div>
+  <input type="range" id="speed" min="0" max="100" step="5" value="0" aria-label="Speed" disabled>
+  <div class="dir" role="group" aria-label="Direction">
+    <button id="cw" aria-pressed="true" disabled>Clockwise</button>
+    <button id="ccw" aria-pressed="false" disabled>Anticlockwise</button>
+  </div>
+  <button id="stop" disabled>STOP</button>
+  <div class="reply" id="reply">Board says: <b>—</b></div>
+</section>
+
+<style>
+.note{font-size:14px;color:var(--dim)}
+.note p{margin:0 0 8px}
+</style>
+<div class="note" id="note">
+  <p>Speed 0–100% maps to the firmware's safe range for the 3 V coin motors. Closing this page or losing the link stops the motors.</p>
+  <p>On iPhone, open this page in the Bluefy browser (Safari has no Bluetooth). On a PC, use Chrome or Edge.</p>
+</div>
+</main>
+
+<script>
+{
+const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RXC='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TXC='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $=id=>document.getElementById(id);
+const ctl=['speed','cw','ccw','stop'];
+let dev=null,rx=null,queue=[],busy=false,dir=1;
+
+function setConnected(on,name){
+  $('pill').classList.toggle('on',on);
+  $('state').textContent=on?'Connected to '+(name||'board'):'Not connected';
+  $('connect').textContent=on?'Disconnect':'Connect to ESP32-MOTOR';
+  ctl.forEach(i=>$(i).disabled=!on);
+}
+function showSpeed(){
+  const v=+$('speed').value;
+  $('pct').textContent=v+'%';
+  $('speed').style.setProperty('--p',v+'%');
+}
+function showDir(){
+  $('cw').setAttribute('aria-pressed',dir>0);
+  $('ccw').setAttribute('aria-pressed',dir<0);
+  $('dirTxt').textContent=dir>0?'Clockwise':'Anticlockwise';
+}
+function reply(t){ const r=$('reply'); r.textContent='Board says: '; const b=document.createElement('b'); b.textContent=t; r.appendChild(b); }
+
+function send(cmd){
+  if(!rx)return;
+  const last=queue[queue.length-1];
+  if(last&&last[0]==='S'&&cmd[0]==='S')queue[queue.length-1]=cmd; else queue.push(cmd);
+  pump();
+}
+async function pump(){
+  if(busy)return; busy=true;
+  while(queue.length&&rx){
+    const data=new TextEncoder().encode(queue.shift()+'\n');
+    try{ rx.writeValueWithoutResponse? await rx.writeValueWithoutResponse(data) : await rx.writeValue(data); }
+    catch(e){ reply('send failed ('+e.message+')'); }
+  }
+  busy=false;
+}
+
+async function connect(){
+  if(!navigator.bluetooth){ reply('this browser has no Bluetooth. Use Bluefy on iPhone, or Chrome/Edge on a PC.'); return; }
+  try{
+    $('state').textContent='Choose ESP32-MOTOR…';
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'ESP32'},{services:[NUS]}],optionalServices:[NUS]});
+    dev.addEventListener('gattserverdisconnected',()=>{rx=null;queue=[];setConnected(false);reply('disconnected, motors stopped');});
+    $('state').textContent='Connecting…';
+    const srv=await (await dev.gatt.connect()).getPrimaryService(NUS);
+    rx=await srv.getCharacteristic(RXC);
+    const tx=await srv.getCharacteristic(TXC);
+    tx.addEventListener('characteristicvaluechanged',e=>reply(new TextDecoder().decode(e.target.value).trim()));
+    await tx.startNotifications();
+    setConnected(true,dev.name);
+    $('speed').value=0; showSpeed(); dir=1; showDir();
+    send('F'); send('S0');
+  }catch(e){
+    setConnected(false);
+    reply(e.name==='NotFoundError'?'no board chosen':(e.name==='SecurityError'?'Bluetooth is blocked here. Open this page in Bluefy, Chrome or Edge.':e.message));
+  }
+}
+
+$('connect').addEventListener('click',()=>{ if(dev&&dev.gatt.connected){send('X');setTimeout(()=>dev.gatt.disconnect(),150);} else connect(); });
+$('speed').addEventListener('input',()=>{ showSpeed(); send('S'+$('speed').value); });
+$('cw').addEventListener('click',()=>{ dir=1; showDir(); send('F'); });
+$('ccw').addEventListener('click',()=>{ dir=-1; showDir(); send('R'); });
+$('stop').addEventListener('click',()=>{ $('speed').value=0; showSpeed(); send('X'); });
+addEventListener('pagehide',()=>{ if(dev&&dev.gatt.connected){ dev.gatt.disconnect(); } });
+showSpeed(); showDir();
+}
+</script>
+</body>
+</html>
