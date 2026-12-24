@@ -33,6 +33,21 @@ button:disabled{opacity:.4;cursor:default}
 <button id="connect">Connect to ESP32-MOTOR</button>
 
 <style>
+.size{display:grid;gap:8px}
+.size .lab{font-size:14px;color:var(--dim)}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.seg button[aria-pressed=true]{background:var(--ok);border-color:var(--ok);color:#06140c}
+</style>
+<section class="size" aria-label="Dog size">
+  <div class="lab">Dog size sets the ceiling: <span id="ceil">Small, up to about 2.2 V</span></div>
+  <div class="seg" role="group" aria-label="Dog size">
+    <button id="dS" data-l="40" data-n="Small" data-v="2.2">Small</button>
+    <button id="dM" data-l="70" data-n="Medium" data-v="2.6">Medium</button>
+    <button id="dL" data-l="100" data-n="Large" data-v="3.0">Large</button>
+  </div>
+</section>
+
+<style>
 .dial{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px 20px 26px;display:grid;gap:18px}
 .read{display:flex;align-items:baseline;justify-content:space-between}
 .read b{font:700 72px/1 "Space Grotesk",system-ui,sans-serif}
@@ -55,8 +70,8 @@ input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;bac
   <input type="range" id="speed" min="0" max="100" step="5" value="0" aria-label="Vibration strength" disabled>
   <div class="pre" role="group" aria-label="Presets">
     <button id="p0" data-v="0" disabled>Off</button>
-    <button id="p30" data-v="30" disabled>Low</button>
-    <button id="p60" data-v="60" disabled>Medium</button>
+    <button id="p25" data-v="25" disabled>Low</button>
+    <button id="p50" data-v="50" disabled>Medium</button>
     <button id="p100" data-v="100" disabled>High</button>
   </div>
   <button id="stop" disabled>STOP</button>
@@ -68,8 +83,10 @@ input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;bac
 .note p{margin:0 0 8px}
 </style>
 <div class="note" id="note">
-  <p>0–100% maps to the firmware's safe range for the 3 V coin motors. Closing this page or losing the link stops all three.</p>
+  <p>0–100% maps from the softest buzz up to the chosen dog size's ceiling. Strength rises slowly (soft start); lowering it or STOP is instant. Closing this page or losing the link stops all three.</p>
+  <p>Start each session on Low and watch the dog before going higher. Changing the dog size stops the motors first.</p>
   <p>On iPhone, open this page in the Bluefy browser (Safari has no Bluetooth). On a PC, use Chrome or Edge.</p>
+  <p id="ver">App v1.2 · firmware version shows here after connecting</p>
 </div>
 </main>
 
@@ -77,7 +94,10 @@ input[type=range]::-moz-range-thumb{width:36px;height:36px;border-radius:50%;bac
 {
 const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RXC='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TXC='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 const $=id=>document.getElementById(id);
-const pres=['p0','p30','p60','p100'];
+const pres=['p0','p25','p50','p100'];
+const sizes=['dS','dM','dL'];
+let size='dS';
+try{ const k=localStorage.getItem('vr-size'); if(sizes.includes(k)) size=k; }catch(e){}
 const ctl=['speed','stop',...pres];
 let dev=null,rx=null,queue=[],busy=false;
 
@@ -95,6 +115,15 @@ function showSpeed(){
 function showPre(){
   const v=+$('speed').value;
   pres.forEach(i=>$(i).setAttribute('aria-pressed',+$(i).dataset.v===v));
+}
+function showSize(){
+  sizes.forEach(i=>$(i).setAttribute('aria-pressed',i===size));
+  const b=$(size); $('ceil').textContent=b.dataset.n+', up to about '+b.dataset.v+' V';
+}
+function pickSize(id){
+  size=id; try{ localStorage.setItem('vr-size',id); }catch(e){}
+  showSize(); $('speed').value=0; showSpeed(); showPre();
+  send('X'); send('L'+$(id).dataset.l);
 }
 function setLevel(v){ $('speed').value=v; showSpeed(); showPre(); send(v>0?'S'+v:'X'); }
 function reply(t){ const r=$('reply'); r.textContent='Board says: '; const b=document.createElement('b'); b.textContent=t; r.appendChild(b); }
@@ -125,11 +154,11 @@ async function connect(){
     const srv=await (await dev.gatt.connect()).getPrimaryService(NUS);
     rx=await srv.getCharacteristic(RXC);
     const tx=await srv.getCharacteristic(TXC);
-    tx.addEventListener('characteristicvaluechanged',e=>reply(new TextDecoder().decode(e.target.value).trim()));
+    tx.addEventListener('characteristicvaluechanged',e=>{ const m=new TextDecoder().decode(e.target.value).trim(); if(/^v\d/.test(m)) $('ver').textContent='App v1.2 · firmware '+m; else reply(m); });
     await tx.startNotifications();
     setConnected(true,dev.name);
     $('speed').value=0; showSpeed(); showPre();
-    send('F'); send('X');
+    send('F'); send('L'+$(size).dataset.l); send('X'); send('?');
   }catch(e){
     setConnected(false);
     reply(e.name==='NotFoundError'?'no board chosen':(e.name==='SecurityError'?'Bluetooth is blocked here. Open this page in Bluefy, Chrome or Edge.':e.message));
@@ -139,9 +168,10 @@ async function connect(){
 $('connect').addEventListener('click',()=>{ if(dev&&dev.gatt.connected){send('X');setTimeout(()=>dev.gatt.disconnect(),150);} else connect(); });
 $('speed').addEventListener('input',()=>{ showSpeed(); showPre(); send('S'+$('speed').value); });
 pres.forEach(i=>$(i).addEventListener('click',()=>setLevel(+$(i).dataset.v)));
+sizes.forEach(i=>$(i).addEventListener('click',()=>pickSize(i)));
 $('stop').addEventListener('click',()=>setLevel(0));
 addEventListener('pagehide',()=>{ if(dev&&dev.gatt.connected){ dev.gatt.disconnect(); } });
-showSpeed(); showPre();
+showSpeed(); showPre(); showSize();
 }
 </script>
 </body>
